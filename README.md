@@ -29,7 +29,7 @@ python -m http.server 8080 -d static
 
 API Key 只用于当前页面发起请求，不写入磁盘。
 
-## 指纹库覆盖范围（2 大家族 · 22 个模型）
+## 指纹库覆盖范围（2 大家族 · 23 个模型）
 
 ```text
 gpt-5.4
@@ -44,6 +44,7 @@ gpt-6.1-sol
 gpt-6.1-terra
 gpt-6.2-astra
 gpt-6.2-sol
+gpt-6.3-astra
 claude-haiku-4-5-20251001
 claude-haiku-5-5
 claude-sonnet-4-6

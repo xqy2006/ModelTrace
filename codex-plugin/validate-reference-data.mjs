@@ -20,6 +20,8 @@ const rowsByFamily = Object.fromEntries(await Promise.all(['gpt', 'claude'].map(
 const boundedModels = [
   { id: 'gpt-6-sol', family: 'gpt', provider: 'codex', reasoningEffort: 'low', cliVersion: '0.155.1' },
   { id: 'gpt-6-luna', family: 'gpt', provider: 'codex', reasoningEffort: 'low', cliVersion: '0.155.1' },
+  { id: 'gpt-6.3-astra', family: 'gpt', provider: 'codex', cliVersion: '0.177.3',
+    effortCounts: { low: 12, medium: 15, high: 9 } },
   { id: 'claude-opus-5-5', family: 'claude', provider: 'oaipro', responseModel: 'claude-opus-5-5', cleanRawNumbers: true },
   { id: 'claude-haiku-5-5', family: 'claude', provider: 'oaipro', responseModel: 'claude-haiku-5-5', cleanRawNumbers: true },
 ];
@@ -48,6 +50,14 @@ for (const spec of boundedModels) {
   assert.equal(selected.length, 36, `${spec.id} must have 36 reference rows`);
   assert.equal(new Set(selected.map((row) => row.row_id)).size, 36, `${spec.id} row IDs must be unique`);
   assert.equal(new Set(selected.map((row) => row.challenge_id)).size, 36, `${spec.id} challenges must be unique`);
+  if (spec.effortCounts) {
+    const counts = {};
+    for (const row of selected) {
+      assert.equal(row.split, 'reference', `${row.row_id} is not a reference`);
+      counts[row.reasoning_effort] = (counts[row.reasoning_effort] ?? 0) + 1;
+    }
+    assert.deepEqual(counts, spec.effortCounts, `${spec.id} reasoning effort mix changed`);
+  }
   const conditions = new Map();
   const outputHashes = new Set();
   let minimumRatio = Infinity;
