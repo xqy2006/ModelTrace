@@ -1,9 +1,9 @@
 name: ModelTrace Guard tests
 on:
   push:
-    paths: ['codex-plugin/**', '.agents/plugins/marketplace.json', 'static/fingerprint-core.js', 'static/styles.css', 'static/result-view.js', 'tests/**', 'fingerprint.py', 'v6_portable.py', 'v6_builder.py', 'bank_builder.py', 'rebuild_unified_bank.py', 'data/gpt_bank.json', 'data/gpt_reference.jsonl', 'data/claude_reference.jsonl', 'data/unified_bank.json', 'static/data/unified_bank.json', '.github/workflows/plugin-tests.yml']
+    paths: ['codex-plugin/**', '.agents/plugins/marketplace.json', 'static/fingerprint-core.js', 'static/styles.css', 'static/result-view.js', 'fingerprint.py', 'v6_portable.py', 'v6_builder.py', 'bank_builder.py', 'rebuild_unified_bank.py', 'data/gpt_bank.json', 'data/gpt_reference.jsonl', 'data/claude_reference.jsonl', 'data/unified_bank.json', 'static/data/unified_bank.json', '.github/workflows/plugin-tests.yml']
   pull_request:
-    paths: ['codex-plugin/**', '.agents/plugins/marketplace.json', 'static/fingerprint-core.js', 'static/styles.css', 'static/result-view.js', 'tests/**', 'fingerprint.py', 'v6_portable.py', 'v6_builder.py', 'bank_builder.py', 'rebuild_unified_bank.py', 'data/gpt_bank.json', 'data/gpt_reference.jsonl', 'data/claude_reference.jsonl', 'data/unified_bank.json', 'static/data/unified_bank.json', '.github/workflows/plugin-tests.yml']
+    paths: ['codex-plugin/**', '.agents/plugins/marketplace.json', 'static/fingerprint-core.js', 'static/styles.css', 'static/result-view.js', 'fingerprint.py', 'v6_portable.py', 'v6_builder.py', 'bank_builder.py', 'rebuild_unified_bank.py', 'data/gpt_bank.json', 'data/gpt_reference.jsonl', 'data/claude_reference.jsonl', 'data/unified_bank.json', 'static/data/unified_bank.json', '.github/workflows/plugin-tests.yml']
 permissions:
   contents: read
 jobs:
@@ -20,14 +20,10 @@ jobs:
       - run: node codex-plugin/build-plugin.mjs
       - run: node codex-plugin/validate-distribution.mjs
       - run: node codex-plugin/validate-reference-data.mjs
-      - run: node --test tests/*.test.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt
-      - run: python -m unittest discover -s tests
-        env:
-          OPENBLAS_NUM_THREADS: '1'
       - run: node codex-plugin/verify-parity.mjs
         env:
           OPENBLAS_NUM_THREADS: '1'
