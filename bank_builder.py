@@ -45,6 +45,8 @@ def read_rows(path: Path) -> list[dict]:
 
 
 def build_bank(rows: list[dict], fallback_calibration: dict | None = None) -> dict:
+    if any(row.get("split") in ("calibration", "test", "additional_test") for row in rows):
+        raise ValueError("Held-out rows must not enter the reference bank")
     model_ids = list(dict.fromkeys(row["source"] for row in rows))
     model_entries = []
     for model_id in model_ids:

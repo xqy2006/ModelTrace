@@ -1,6 +1,6 @@
 {
   "name": "modeltrace-guard",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Background Codex model fingerprint monitoring with disposable forks of a frozen task snapshot.",
   "author": {
     "name": "xqy2006"
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "ModelTrace Guard",
     "shortDescription": "后台探针 · 网页仪表盘 · 差异主动提醒",
-    "longDescription": "按工作工具调用次数，在后台从原任务冻结快照分别 fork 进行检测与复测，测后清理临时分支。正常结果静默保存，不等待探针即可继续原工作。使用 ModelTrace 离线指纹库；首次不一致主动提醒并暂停工作，默认额外复测 3 次（可配置），全部不一致时要求停止任务并拦截后续工作工具。提供网页仪表盘、历史分页和桌面提醒。探针使用 Codex 已配置的账户与模型并消耗推理额度。",
+    "longDescription": "按工作工具调用次数，在后台从原任务冻结快照分别 fork 进行检测与复测，测后清理临时分支。正常结果静默保存，不等待探针即可继续原工作。使用 ModelTrace 离线指纹库；首次不一致时主动提醒，默认额外复测 3 次（可配置）。当前指纹库缺少同语言、同上下文校准，复测仅作提醒，原任务可继续。提供网页仪表盘、历史分页和桌面提醒。探针使用 Codex 已配置的账户与模型并消耗推理额度。",
     "developerName": "xqy2006",
     "category": "Productivity",
     "capabilities": [],

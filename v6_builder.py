@@ -31,8 +31,8 @@ REG_EFFORT = 0.25
 SIBLING_COS_THRESHOLD = 0.35
 SIBLING_MIN_SHARED_PROMPTS = 4
 
-NONLOW_EFFORTS = ("medium", "high", "xhigh")
-VALID_EFFORTS = ("low", "medium", "high", "xhigh", "unknown")
+NONLOW_EFFORTS = ("medium", "high", "xhigh", "max", "ultra")
+VALID_EFFORTS = ("low", *NONLOW_EFFORTS, "unknown")
 
 _PURE_CACHE: dict[tuple[int, ...], tuple[Any, ...]] = {}
 _AR_STATE_CACHE: dict[bytes, tuple[Any, ...]] = {}

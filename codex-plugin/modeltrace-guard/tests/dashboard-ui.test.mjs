@@ -69,7 +69,12 @@ test('shipped dashboard loads retry default and renders active, completed, inter
   assert.match(nodes['confirmation-note'].textContent, /当前次数设置 7 仅影响下一组/);
   state.confirmation.status = 'completed'; state.confirmation.allMismatch = false;
   context.renderConfirmation(state);
-  assert.match(nodes['confirmation-note'].textContent, /未满足全部不一致/);
+  assert.match(nodes['confirmation-note'].textContent, /当前任务未锁定/);
+  state.confirmation.allMismatch = true;
+  state.confirmation.haltDecision = { halt: false, reason: 'uncalibrated' };
+  context.renderConfirmation(state);
+  assert.match(nodes['confirmation-note'].textContent, /缺少同语言、同上下文校准，未自动锁定/);
+  assert.doesNotMatch(nodes['confirmation-note'].textContent, /已要求恢复/);
   state.confirmation.status = 'interrupted'; state.confirmation.reason = 'context_compaction';
   context.renderConfirmation(state);
   assert.match(nodes['confirmation-note'].textContent, /上下文压缩/);

@@ -1906,7 +1906,12 @@ def evaluate_selective_decision(
     rival_ratio = p_1 / max(p_2, 1e-12)
     u_ratio = p_1 / max(float(p_u), 1e-12)
 
-    if p_1 >= tau_abs and rival_ratio >= dom_rival and u_ratio >= dom_u:
+    checks = {
+        "tau_abs": bool(p_1 >= tau_abs),
+        "dom_rival": bool(rival_ratio >= dom_rival),
+        "dom_u": bool(u_ratio >= dom_u),
+    }
+    if all(checks.values()):
         decision = "accept"
         predicted_source = str(present_sources[top_idx])
         reject_reason = None
@@ -1914,15 +1919,15 @@ def evaluate_selective_decision(
     else:
         decision = "reject"
         predicted_source = None
-        if u_ratio < dom_u:
+        if not checks["dom_u"]:
             reject_reason = "outside_library_or_incompatible"
-            reject_reason_zh = f"未知/库外来源概率过高（P(U) = {p_u * 100:.1f}%，Top-1 / U = {u_ratio:.2f}× < {dom_u:.1f}×），疑似未收录型号或受强系统提示词干扰"
-        elif rival_ratio < dom_rival:
+            reject_reason_zh = f"首选与未知来源的概率比约为 {u_ratio:.3f} 倍，未达到 {dom_u:g} 倍。无法据此断定模型在库外"
+        elif not checks["dom_rival"]:
             reject_reason = "insufficient_margin_over_rival"
-            reject_reason_zh = f"候选近亲区分度不足（领先次优 {runner_label} 仅 {rival_ratio:.2f}× < {dom_rival:.1f}×），建议提供完整 3 条挑战回答"
+            reject_reason_zh = f"首选与 {runner_label} 的概率比约为 {rival_ratio:.3f} 倍，未达到 {dom_rival:g} 倍"
         else:
             reject_reason = "below_absolute_probability_floor"
-            reject_reason_zh = f"最高候选绝对概率不足（P_abs = {p_1 * 100:.1f}% < {tau_abs * 100:.0f}%）"
+            reject_reason_zh = f"首选概率约为 {p_1 * 100:.2f}%，未达到 {tau_abs * 100:g}%"
 
     return {
         "decision": decision,
@@ -1936,6 +1941,7 @@ def evaluate_selective_decision(
         "unknown_probability": float(p_u),
         "rival_dominance_ratio": rival_ratio,
         "unknown_dominance_ratio": u_ratio,
+        "decision_checks": checks,
         "thresholds": {
             "tau_abs": float(tau_abs),
             "dom_rival": float(dom_rival),

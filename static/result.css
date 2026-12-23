@@ -1,0 +1,28 @@
+.result-summary > div { min-width: 0; }
+.result-summary strong { font-size: 16px; overflow-wrap: anywhere; }
+.result-summary span { font-size: 12px; }
+.result-summary .attributed { color: var(--success); }
+.result-summary .undecided { color: var(--warning); }
+.decision-review { padding: 16px 17px; border-bottom: 1px solid var(--line); }
+.decision-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.decision-header span, .decision-review p { color: var(--muted); font-size: 13px; }
+.decision-header button {
+  color: var(--primary-dark); background: var(--surface);
+  border: 1px solid var(--line-strong); border-radius: 6px;
+  margin-left: auto; padding: 6px 10px; font-size: 12px;
+}
+.decision-header button:hover { background: var(--primary-soft); }
+.decision-checks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.decision-check { padding: 12px; border-radius: 7px; font-size: 13px; background: var(--surface-soft); }
+.decision-check strong { float: right; font-size: 12px; color: var(--success); }
+.decision-check.failed { background: var(--warning-soft); }
+.decision-check.failed strong { color: var(--warning); }
+.decision-check div { margin-top: 6px; color: var(--muted); }
+.decision-check b { color: var(--text); font-size: 15px; }
+.decision-review p { line-height: 1.6; margin: 12px 0 0; }
+.decision-review .diagnosis-text { margin-top: 10px; width: 100%; min-height: 170px; }
+@media (max-width: 800px) {
+  .decision-checks { grid-template-columns: 1fr; }
+  .decision-header button { margin-left: 0; }
+  .decision-check { padding: 10px 12px; }
+}

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LANGUAGES } from './prompts.mjs';
-import { acknowledgeAlerts, pendingAlerts, queueAlert, userNotice } from './alerts.mjs';
+import { acknowledgeAlerts, blockingAlerts, pendingAlerts, queueAlert, userNotice } from './alerts.mjs';
 import { summarize } from './status.mjs';
 import { dispatchQueuedCleanups, removeSnapshot, requestCleanupSweep } from './fork-snapshot.mjs';
 export { summarize } from './status.mjs';
@@ -36,13 +36,16 @@ export function challengeContext(state, directory) {
   const p = state.pending;
   if (!p) return null;
   const retry = p.confirmationId ? ` retry ${p.retryIndex}/${p.retryTarget}` : '';
-  return `ModelTrace Guard${retry}: checkpoint ${JSON.stringify(p.id)} is queued for the background hook. Do not run probe, generate numbers or poll during normal task work. The runner uses disposable forks of one frozen context snapshot, never earlier probe answers. ${p.confirmationId ? controlContext(state, directory) : 'Continue the original task; a normal result is stored silently. Anomalies are delivered at the next safe conversation boundary.'}`;
+  const guidance = p.confirmationId && state.confirmation?.advisory
+    ? 'Advisory retries continue in the background. Report alerts and continue work without waiting.'
+    : p.confirmationId ? controlContext(state, directory) : 'Continue the original task; a normal result is stored silently. Anomalies are delivered at the next safe conversation boundary.';
+  return `ModelTrace Guard${retry}: checkpoint ${JSON.stringify(p.id)} is queued for the background hook. Do not run probe, generate numbers or poll during normal task work. The runner uses disposable forks of one frozen context snapshot, never earlier probe answers. ${guidance}`;
 }
 
 export function controlContext(state, directory) {
   if (state.taskHalt) return `ModelTrace Guard: STOP THE ORIGINAL TASK NOW AND NOTIFY THE USER. All ${state.taskHalt.retryCount} follow-up probes disagreed with the expected model ${JSON.stringify(state.taskHalt.expected)}. Stop edits, commands, delegation and other task work. Explain the initial alert and retry results in a final user-visible answer, then wait for the user's decision. Do not resume automatically, clear the halt, or treat acknowledging the alert as permission to continue. This is a fingerprint comparison, not proof of backend identity. Halt ID: ${JSON.stringify(state.taskHalt.id)}.`;
   const batch = state.confirmation;
-  if (batch?.status === 'active') {
+  if (batch?.status === 'active' && !batch.advisory) {
     const command = directory ? `\nnode ${quote(path.join(ROOT, 'scripts', 'guard.mjs'))} wait --session ${quote(state.session)} --data-dir ${quote(directory)} --confirmation ${quote(batch.id)}` : '';
     return `ModelTrace Guard: pause original task work while ${batch.target} background follow-up probes finish (${batch.results.length}/${batch.target} completed). First notify the user of pending alerts and acknowledge ONLY alerts actually described. The background hook performs the retries from the same frozen snapshot. Do not run probe or start nested retries. After acknowledgement, use this bounded wait command until a notification, completed batch or interruption is returned; it only observes background progress, never generates a sample:${command}\nDo not count missing results as mismatches or resume work before confirmation completes.`;
   }
@@ -82,7 +85,7 @@ export function isControlCommand(event) {
 }
 
 function preToolDecision(event, state, directory) {
-  const reason = state ? notificationContext(state, directory) || controlContext(state, directory) : null;
+  const reason = state ? notificationContext(state, directory, blockingAlerts(state).slice(0, 5)) || controlContext(state, directory) : null;
   if (reason && !isControlCommand(event)) return { systemMessage: reason, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } };
   return {};
 }
@@ -106,7 +109,7 @@ async function busyHookFallback(event, directory, error) {
   const notice = [waiting.map(userNotice).join('\n'), control].filter(Boolean).join('\n');
   if (!notice) return {};
   const continueOnce = !event.stop_hook_active && state.stopTurn !== (state.turn || 'no-turn')
-    && (waiting.length || state.confirmation?.status === 'active');
+    && (blockingAlerts(state).length || (state.confirmation?.status === 'active' && !state.confirmation.advisory));
   return { systemMessage: notice, ...(continueOnce ? { decision: 'block', reason: notificationContext(state, directory) || control } : {}) };
 }
 
@@ -217,11 +220,11 @@ export async function handleHook(event, directory, now = Date.now(), draw = rand
       }
       // Normal probes never delay the final answer or lose ownership at Stop.
       // Only an actionable alert/confirmation warrants a bounded continuation.
-      if (waiting.length || state.confirmation?.status === 'active') {
+      if (blockingAlerts(state).length || (state.confirmation?.status === 'active' && !state.confirmation.advisory)) {
         state.stopTurn = state.turn || 'no-turn';
         return deliver({ decision: 'block', reason: controlContext(state, directory) || notificationContext(state, directory) }, true);
       }
-      return deliver(expired ? { systemMessage: 'ModelTrace Guard: a checkpoint was missed. Use status for details.' } : {});
+      return deliver(expired ? { systemMessage: 'ModelTrace Guard: a checkpoint was missed. Use status for details.' } : {}, true);
     }
     if (expired) return deliver({ systemMessage: 'ModelTrace Guard: a background checkpoint expired. Coverage gap recorded; work may continue.' });
     issue(state, now, draw);
@@ -271,7 +274,7 @@ export async function run(args, env = process.env, receipt = null) {
     name: 'start --name <task title> or label --name <display name>; metadata only, does not rename the Codex task or change sampling',
     session: 'Defaults to CODEX_THREAD_ID; otherwise pass --session from a trusted hook. Never invent a task id.',
     frequency: '--tool-min N --tool-max N; equal min/max = fixed interval; tools only',
-    retries: '--retry-count N (1..100, default 3): consecutive follow-ups after an initial mismatch; all N mismatches request task halt',
+    retries: '--retry-count N (1..100, default 3): background follow-ups. Uncalibrated or weak evidence is advisory. A new halt requires calibrated, strong, same-candidate evidence from the initial probe and every retry.',
     resume: 'resume --halt <halt id> only after the user explicitly asks to resume task work',
     probeLimits: 'No per-turn or task-total probe limits; sampling remains subject to tool intervals, one live checkpoint and explicit stop/halt',
     languages: LANGUAGES, languageOption: '--languages zh,en,ja,ko,fr,de,es,pt,ru,ar (random per checkpoint; one code = fixed)',
@@ -364,12 +367,18 @@ export async function run(args, env = process.env, receipt = null) {
       state.lastOutcome = sample.outcome;
       record(state, 'probe_scored', now, { challenge: p.id, outcome: sample.outcome, prediction: sample.prediction });
       schedule(state, now);
-      const alert = queueAlert(state, sample);
       updateConfirmation(state, sample, p, now);
+      const alert = queueAlert(state, sample);
+      if (alert && p.confirmationId && state.confirmation?.id === p.confirmationId && state.confirmation.status === 'completed') {
+        const { haltDecision, allMismatch, target } = state.confirmation;
+        Object.assign(alert, { haltDecision, allMismatch, retryCount: target });
+      }
       if (state.taskHalt && alert) { alert.level = 'confirmed_mismatch'; alert.retryCount = state.taskHalt.retryCount; alert.predictions = state.taskHalt.predictions; }
-      if (state.confirmation?.status === 'active') issue(state, now);
+      // The initial notice ends this worker. Start the first retry's deadline
+      // only when another hook or an acknowledgement can actually launch it.
+      if (p.confirmationId && state.confirmation?.status === 'active') issue(state, now);
       const { numbers: omitted, ...publicSample } = sample;
-      return { accepted: true, sample: publicSample, warning: WARNING, userNotice: alert ? userNotice(alert) : null, agentAction: state.taskHalt ? 'stop_and_notify_user' : alert ? 'notify_user_now' : state.confirmation?.status === 'active' ? 'complete_retries' : null, notification: alert, notificationContext: alert ? notificationContext(state, directory, [alert]) : null, confirmation: state.confirmation || null, taskHalt: state.taskHalt || null, controlContext: controlContext(state, directory), challengeContext: state.pending?.confirmationId ? challengeContext(state, directory) : null };
+      return { accepted: true, sample: publicSample, warning: WARNING, userNotice: alert ? userNotice(alert) : null, agentAction: state.taskHalt ? 'stop_and_notify_user' : alert ? 'notify_user_now' : state.confirmation?.status === 'active' ? (state.confirmation.advisory ? 'continue_task' : 'complete_retries') : null, notification: alert, notificationContext: alert ? notificationContext(state, directory, [alert]) : null, confirmation: state.confirmation || null, taskHalt: state.taskHalt || null, controlContext: controlContext(state, directory), challengeContext: state.pending?.confirmationId ? challengeContext(state, directory) : null };
     }, receipt.stateOptions);
   }
   const patch = {};

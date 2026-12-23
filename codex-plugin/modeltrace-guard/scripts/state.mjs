@@ -103,6 +103,35 @@ export function isMismatch(sample) {
     && !['missing_expected_model', 'unknown_expected_model'].includes(sample.outcome));
 }
 
+function strongDifference(top, expected) {
+  return Number.isFinite(top) && Number.isFinite(expected) && top <= 1 && expected >= 0
+    && top >= 0.8 && expected <= 0.15 && top - expected >= 0.65;
+}
+
+// Store the evidence at scoring time. History compaction and a later change of
+// bank must never upgrade an old or missing calibration record.
+function evidenceFor(sample) {
+  return {
+    challenge: sample.challenge, at: sample.at, prediction: sample.prediction, mismatch: isMismatch(sample),
+    calibrated: sample.languageAndContextCalibrated === true,
+    strong: ['difference_signal', 'repeated_difference'].includes(sample.outcome)
+      && strongDifference(sample.closedSetWeight, sample.expectedWeight),
+  };
+}
+
+function haltDecision(batch) {
+  const evidence = [batch.initial, ...batch.results];
+  if (!batch.allMismatch) return { halt: false, reason: 'matching_retry' };
+  if (!evidence.every((r) => r?.calibrated === true)) return { halt: false, reason: 'uncalibrated' };
+  if (!evidence.every((r) => r.strong === true && r.mismatch)) return { halt: false, reason: 'weak_evidence' };
+  if (!evidence.every((r) => r.prediction === batch.initial.prediction)) return { halt: false, reason: 'different_candidates' };
+  if (!batch.snapshotSha256 || !batch.bankSha256 || !batch.scorerSha256 || !batch.language
+      || !Number.isSafeInteger(batch.count) || batch.count < 1 || batch.advisory !== false) {
+    return { halt: false, reason: 'incomplete_provenance' };
+  }
+  return { halt: true, reason: 'calibrated_consensus' };
+}
+
 export function interruptConfirmation(state, now, reason) {
   if (state.confirmation?.status !== 'active') return;
   state.confirmation.status = 'interrupted';
@@ -117,7 +146,11 @@ export function updateConfirmation(state, sample, checkpoint, now) {
   if (checkpoint.confirmationId) {
     const batch = state.confirmation;
     if (!batch || batch.status !== 'active' || batch.id !== checkpoint.confirmationId) return;
-    if (batch.epoch !== sample.epoch || batch.expected !== sample.expected || batch.model !== sample.reportedModel || batch.language !== sample.language || batch.bankSha256 !== sample.bankSha256) {
+    if (batch.epoch !== sample.epoch || batch.expected !== sample.expected || batch.model !== sample.reportedModel
+      || batch.language !== sample.language || batch.bankSha256 !== sample.bankSha256
+      || (batch.scorerSha256 && batch.scorerSha256 !== sample.scorerSha256)
+      || (sample.requestedCount != null && batch.count !== sample.requestedCount)
+      || (checkpoint.count != null && checkpoint.count !== batch.count)) {
       interruptConfirmation(state, now, 'comparison_changed'); return;
     }
     if (batch.snapshotSha256 && sample.fork?.snapshot?.sha256 !== batch.snapshotSha256) {
@@ -126,13 +159,22 @@ export function updateConfirmation(state, sample, checkpoint, now) {
     if (!sample.expected || !sample.prediction || !Number.isFinite(sample.expectedWeight) || ['missing_expected_model', 'unknown_expected_model'].includes(sample.outcome)) {
       interruptConfirmation(state, now, 'comparison_unavailable'); return;
     }
-    batch.results.push({ challenge: sample.challenge, at: sample.at, prediction: sample.prediction, mismatch: isMismatch(sample) });
+    if (sample.challenge === batch.id || batch.results.some((r) => r.challenge === sample.challenge)) return;
+    if (!sample.challenge || (checkpoint.id && checkpoint.id !== sample.challenge)
+      || (checkpoint.retryIndex != null && checkpoint.retryIndex !== batch.results.length + 1)
+      || (checkpoint.retryTarget != null && checkpoint.retryTarget !== batch.target)) {
+      interruptConfirmation(state, now, 'comparison_changed'); return;
+    }
+    const retry = evidenceFor(sample);
+    batch.results.push(retry);
+    if (!retry.calibrated || !retry.strong || !retry.mismatch || retry.prediction !== batch.initial?.prediction) batch.advisory = true;
     record(state, 'confirmation_result', now, { confirmation: batch.id, retryIndex: batch.results.length, target: batch.target, mismatch: isMismatch(sample) });
     if (batch.results.length === batch.target) {
       batch.status = 'completed'; batch.finishedAt = now;
       batch.allMismatch = batch.results.every((result) => result.mismatch);
-      record(state, 'confirmation_completed', now, { confirmation: batch.id, target: batch.target, allMismatch: batch.allMismatch });
-      if (batch.allMismatch) {
+      batch.haltDecision = haltDecision(batch);
+      record(state, 'confirmation_completed', now, { confirmation: batch.id, target: batch.target, allMismatch: batch.allMismatch, haltDecision: batch.haltDecision });
+      if (batch.haltDecision.halt && !state.taskHalt) {
         state.taskHalt = { id: batch.id, at: now, expected: batch.expected, retryCount: batch.target, predictions: batch.results.map((result) => result.prediction), alertId: sample.challenge };
         record(state, 'task_halt_requested', now, { ...state.taskHalt });
       }
@@ -140,8 +182,10 @@ export function updateConfirmation(state, sample, checkpoint, now) {
     return;
   }
   if (!isMismatch(sample) || state.taskHalt || state.confirmation?.status === 'active') return;
+  const initial = evidenceFor(sample);
   state.confirmation = {
     id: sample.challenge, status: 'active', startedAt: now, epoch: sample.epoch,
+    initial, advisory: !initial.calibrated || !initial.strong, scorerSha256: sample.scorerSha256 || null,
     expected: sample.expected, model: sample.reportedModel, language: sample.language,
     count: checkpoint.count, bankSha256: sample.bankSha256, target: state.config.retryCount, results: [],
     snapshotSha256: sample.fork?.snapshot?.sha256 || null,
@@ -198,9 +242,8 @@ export function expirePending(state, now) {
 export function issue(state, now, draw = randomInt) {
   const batch = state.confirmation?.status === 'active' ? state.confirmation : null;
   if (!state.enabled || state.taskHalt || state.compacting || state.runtimeEndedAt || state.runtimePaused || state.pending || (!batch && !isDue(state, now))) return null;
-  // The agent must notify the user and acknowledge the alert before a retry is
-  // issued. Retries are bounded by their batch target, not per-turn/task limits.
-  if (batch && (state.alerts || []).some((alert) => !alert.acknowledgedAt)) return null;
+  // Non-blocking notices remain visible, but never stall the background worker.
+  if (batch && (state.alerts || []).some((alert) => !alert.acknowledgedAt && !alert.advisory)) return null;
   state.pending = {
     id: randomUUID(), epoch: state.epoch, model: state.model, expected: state.expected,
     count: batch ? batch.count : draw(292, 333), at: now, expiresAt: now + state.config.pendingSeconds * 1000,
@@ -223,7 +266,7 @@ export function classifySample(result, expected, previous = []) {
   if (!expected) outcome = 'missing_expected_model';
   else if (!candidate) outcome = 'unknown_expected_model';
   else if (top.model === expected && top.probability >= 0.5) outcome = 'compatible';
-  else if (top.model !== expected && top.probability >= 0.8 && candidate.probability <= 0.15 && top.probability - candidate.probability >= 0.65) outcome = 'difference_signal';
+  else if (top.model !== expected && strongDifference(top.probability, candidate.probability)) outcome = 'difference_signal';
   const recent = [...previous.slice(-2), { prediction: top.model, outcome }];
   if (outcome === 'difference_signal' && recent.filter((sample) => sample.prediction === top.model && ['difference_signal', 'repeated_difference'].includes(sample.outcome)).length >= 2) outcome = 'repeated_difference';
   return { outcome, prediction: top.model, closedSetWeight: top.probability, expectedWeight: candidate?.probability ?? null };
@@ -247,6 +290,12 @@ export async function readState(directory, session) {
   try {
     const state = JSON.parse(await readFile(sessionPath(directory, session), 'utf8'));
     if (![1, 2].includes(state.schema) || state.session !== session) throw new Error('State schema/session mismatch');
+    // Pre-0.1.8 batches have no independent calibration record. Treat them as
+    // advisory even on read-only hook paths. Never release a persisted halt.
+    if (state.confirmation?.status === 'active') state.confirmation.advisory ??= true;
+    for (const alert of state.alerts || []) {
+      if (!alert.acknowledgedAt) alert.advisory ??= alert.level !== 'confirmed_mismatch';
+    }
     return state;
   } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }

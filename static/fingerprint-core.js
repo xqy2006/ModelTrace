@@ -3009,18 +3009,19 @@ export function evaluateSelectiveDecision(knownProbs, pU, presentSources, option
   let rejectReason = null;
   let rejectReasonZh = null;
 
-  if (!(p1 >= tauAbs && rivalRatio >= domRival && uRatio >= domU)) {
+  const decisionChecks = { tau_abs: p1 >= tauAbs, dom_rival: rivalRatio >= domRival, dom_u: uRatio >= domU };
+  if (!Object.values(decisionChecks).every(Boolean)) {
     decision = "reject";
     predictedSource = null;
-    if (uRatio < domU) {
+    if (!decisionChecks.dom_u) {
       rejectReason = "outside_library_or_incompatible";
-      rejectReasonZh = `未知/库外来源概率过高（P(U) = ${(pU * 100).toFixed(1)}%，Top-1 / U = ${uRatio.toFixed(2)}× < ${domU.toFixed(1)}×），疑似未收录型号或受强系统提示词干扰`;
-    } else if (rivalRatio < domRival) {
+      rejectReasonZh = `首选与未知来源的概率比约为 ${uRatio.toFixed(3)} 倍，未达到 ${domU} 倍。无法据此断定模型在库外`;
+    } else if (!decisionChecks.dom_rival) {
       rejectReason = "insufficient_margin_over_rival";
-      rejectReasonZh = `候选近亲区分度不足（领先次优 ${runnerLabel} 仅 ${rivalRatio.toFixed(2)}× < ${domRival.toFixed(1)}×），建议提供完整 3 条挑战回答`;
+      rejectReasonZh = `首选与 ${runnerLabel} 的概率比约为 ${rivalRatio.toFixed(3)} 倍，未达到 ${domRival} 倍`;
     } else {
       rejectReason = "below_absolute_probability_floor";
-      rejectReasonZh = `最高候选绝对概率不足（P_abs = ${(p1 * 100).toFixed(1)}% < ${(tauAbs * 100).toFixed(0)}%）`;
+      rejectReasonZh = `首选概率约为 ${(p1 * 100).toFixed(2)}%，未达到 ${Number((tauAbs * 100).toFixed(6))}%`;
     }
   }
 
@@ -3036,6 +3037,7 @@ export function evaluateSelectiveDecision(knownProbs, pU, presentSources, option
     unknown_probability: Number(pU),
     rival_dominance_ratio: rivalRatio,
     unknown_dominance_ratio: uRatio,
+    decision_checks: decisionChecks,
     operating_point: opKey,
     thresholds: { tau_abs: tauAbs, dom_rival: domRival, dom_u: domU },
   };
@@ -3522,6 +3524,7 @@ export function analyzeGlobalOutputs(outputs, bank, options = {}) {
     runner_up_probability: v6Out.runner_up_probability,
     rival_dominance_ratio: v6Out.rival_dominance_ratio,
     unknown_dominance_ratio: v6Out.unknown_dominance_ratio,
+    decision_checks: v6Out.decision_checks,
     operating_point: v6Out.operating_point,
     thresholds: v6Out.thresholds,
     operating_points: OPERATING_POINTS,

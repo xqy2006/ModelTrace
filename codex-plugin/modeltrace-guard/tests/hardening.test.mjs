@@ -111,7 +111,15 @@ test('calibration reports empirical grouped rates, never manufactures independen
   assert.equal(evaluateCalibration([]).calibrated, false);
   const rows = Array.from({ length: 4 }, (_, i) => ({ split: 'holdout', mode: 'ephemeral_fork', groundTruthSource: 'controlled_endpoint', groundTruthModel: 'expected', expectedModel: 'expected', prediction: i === 2 ? 'expected' : 'other', language: 'zh', snapshotId: 'base', sampleId: String(i), bankSha256: 'bank', retryIndex: i, retryTarget: 3 }));
   const report = evaluateCalibration(rows);
-  assert.equal(report.calibrated, false); assert.equal(report.groups[0].mismatchRate, .75); assert.equal(report.groups[0].allRetriesMismatchRate, 0);
+  assert.equal(report.calibrated, false); assert.equal(report.groups[0].pooledSampleMismatchRate, .75);
+  assert.equal(report.groups[0].mismatchRate, 1); assert.equal(report.groups[0].allRetriesMismatchRate, 0);
+  const normal = { ...rows[0], prediction: 'expected', sampleId: 'normal', snapshotId: 'normal' };
+  const log = [normal, ...rows.map(r => ({ ...r, prediction: 'other' }))];
+  const group = evaluateCalibration(log).groups[0];
+  assert.equal(group.initialChecks, 2); assert.equal(group.completeBatches, 2);
+  assert.equal(group.mismatchRate, .5); assert.equal(group.pooledSampleMismatchRate, .8);
+  assert.equal(group.allRetriesMismatchRate, .5); assert.equal(group.conditionalMismatchRate, 1);
+  assert.deepEqual(evaluateCalibration(log.slice(0, 3)).groups[0].allMismatchBounds, [0, .5]);
   assert.equal(evaluateCalibration(rows.slice(0, 3)).groups[0].allRetriesMismatchRate, null);
   assert.throws(() => evaluateCalibration([...rows, rows[0]]), /Duplicate/);
   assert.throws(() => evaluateCalibration([{ ...rows[0], split: 'training' }]));

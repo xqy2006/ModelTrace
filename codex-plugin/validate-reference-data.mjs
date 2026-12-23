@@ -21,7 +21,10 @@ const boundedModels = [
   { id: 'gpt-6-sol', family: 'gpt', provider: 'codex', reasoningEffort: 'low', cliVersion: '0.155.1' },
   { id: 'gpt-6-luna', family: 'gpt', provider: 'codex', reasoningEffort: 'low', cliVersion: '0.155.1' },
   { id: 'gpt-6.3-astra', family: 'gpt', provider: 'codex', cliVersion: '0.177.3',
-    effortCounts: { low: 12, medium: 15, high: 9 } },
+    effortCounts: { low: 12, medium: 15, high: 9, xhigh: 18, max: 18, ultra: 18 } },
+  // The original 6.2 rows use an older capture policy. Check its new rows under the bounded policy.
+  { id: 'gpt-6.2-astra', family: 'gpt', provider: 'codex', cliVersion: '0.177.3',
+    newWebOnly: true, effortCounts: { xhigh: 18, max: 18, ultra: 18 } },
   { id: 'claude-opus-5-5', family: 'claude', provider: 'oaipro', responseModel: 'claude-opus-5-5', cleanRawNumbers: true },
   { id: 'claude-haiku-5-5', family: 'claude', provider: 'oaipro', responseModel: 'claude-haiku-5-5', cleanRawNumbers: true },
 ];
@@ -46,10 +49,12 @@ function parseNumbers(text) {
 
 const summary = {};
 for (const spec of boundedModels) {
-  const selected = rowsByFamily[spec.family].filter((row) => row.source === spec.id);
-  assert.equal(selected.length, 36, `${spec.id} must have 36 reference rows`);
-  assert.equal(new Set(selected.map((row) => row.row_id)).size, 36, `${spec.id} row IDs must be unique`);
-  assert.equal(new Set(selected.map((row) => row.challenge_id)).size, 36, `${spec.id} challenges must be unique`);
+  const selected = rowsByFamily[spec.family].filter(row => row.source === spec.id &&
+    (!spec.newWebOnly || row.condition_id.startsWith('web-')));
+  const expected = spec.effortCounts ? Object.values(spec.effortCounts).reduce((n, k) => n + k, 0) : 36;
+  assert.equal(selected.length, expected, `${spec.id} reference count`);
+  assert.equal(new Set(selected.map((row) => row.row_id)).size, expected, `${spec.id} row IDs must be unique`);
+  assert.equal(new Set(selected.map((row) => row.challenge_id)).size, expected, `${spec.id} challenges must be unique`);
   if (spec.effortCounts) {
     const counts = {};
     for (const row of selected) {
@@ -85,9 +90,40 @@ for (const spec of boundedModels) {
     assert.ok(!outputHashes.has(digest), `${row.row_id} duplicates another ${spec.id} output`);
     outputHashes.add(digest);
   }
-  assert.equal(conditions.size, 12, `${spec.id} must cover 12 environments`);
-  assert.deepEqual([...conditions.values()].sort((a, b) => a - b), Array(12).fill(3), `${spec.id} must have three rows per environment`);
+  assert.equal(conditions.size, expected / 3, `${spec.id} environment count`);
+  assert.deepEqual([...conditions.values()], Array(expected / 3).fill(3), `${spec.id} must have three rows per environment`);
   summary[spec.id] = { rows: selected.length, minimumRatio, maximumRatio };
 }
 
-process.stdout.write(JSON.stringify({ valid: true, policy: 'parsed/requested in [0.8, 1.2]', models: summary }) + '\n');
+const pair = ['gpt-6.2-astra', 'gpt-6.3-astra'];
+const digest = text => createHash('sha256').update(text).digest('hex');
+const references = Object.values(rowsByFamily).flat();
+const numbers = new Set(references.map(row => digest(JSON.stringify(parseNumbers(row.text)))));
+assert.equal(numbers.size, references.length, 'Duplicate full numeric reference');
+assert.ok(!references.some(row => ['calibration', 'test', 'additional_test'].includes(row.split)),
+  'Held-out rows must not enter the reference bank');
+const matched = new Map();
+for (const row of rowsByFamily.gpt.filter(r => pair.includes(r.source) && r.condition_id.startsWith('web-'))) {
+  assert.equal(row.numeric_sha256, digest(JSON.stringify(parseNumbers(row.text))));
+  assert.equal(row.model_id, row.source);
+  assert.equal(row.effort, row.reasoning_effort);
+  const key = [row.prompt_key, row.condition_id, row.challenge_id, row.reasoning_effort, row.requested_count].join('|');
+  if (!matched.has(key)) matched.set(key, []);
+  matched.get(key).push(row.source);
+}
+assert.equal(matched.size, 54);
+for (const labels of matched.values()) assert.deepEqual(labels.sort(), pair);
+for (const name of ['gpt', 'unified']) {
+  const bank = JSON.parse(await readFile(path.join(repository, 'data', name + '_bank.json'), 'utf8'));
+  const portable = bank.v6_portable;
+  assert.ok(!Object.hasOwn(portable, 'pair_calibration'), 'Expected native multiclass scoring');
+  assert.deepEqual(portable.present_sources, bank.models.map(m => m.id));
+  const expectedRows = name === 'gpt' ? rowsByFamily.gpt : references;
+  assert.equal(bank.models.reduce((n,m) => n + m.response_count, 0), expectedRows.length);
+  for (const id of pair) {
+    const rows = rowsByFamily.gpt.filter(row => row.source === id);
+    assert.equal(rows.length, id === pair[0] ? 75 : 90);
+    assert.equal(bank.models.find(m => m.id === id).response_count, rows.length);
+  }
+}
+process.stdout.write(JSON.stringify({ valid: true, policy: 'parsed/requested in [0.8, 1.2]', models: summary, matchedWebPrompts: matched.size }) + '\n');

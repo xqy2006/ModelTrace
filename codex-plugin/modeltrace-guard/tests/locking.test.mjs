@@ -155,7 +155,7 @@ for (const condition of ['halt', 'confirmation', 'alert', 'normal']) {
     await withState(directory, session, (state) => {
       state.enabled = true;
       if (condition === 'halt') state.taskHalt = { id: 'halt', expected: 'gpt-5.4', retryCount: 3 };
-      if (condition === 'confirmation') state.confirmation = { id: 'batch', status: 'active', target: 3, results: [] };
+      if (condition === 'confirmation') state.confirmation = { id: 'batch', status: 'active', advisory: false, target: 3, results: [] };
       if (condition === 'alert') queueAlert(state, { challenge: 'alert', at: 1, expected: 'gpt-5.4', prediction: 'gpt-5.5', expectedWeight: .1, closedSetWeight: .9, outcome: 'difference_signal' });
     });
     const file = sessionPath(directory, session), before = await readFile(file, 'utf8');
@@ -166,7 +166,7 @@ for (const condition of ['halt', 'confirmation', 'alert', 'normal']) {
       handleHook(event, directory),
       handleHook({ ...event, tool_name: 'exec_command', tool_input: { cmd: `node '${path.join(ROOT, 'scripts/guard.mjs')}' status` } }, directory),
     ]);
-    if (condition === 'normal') assert.deepEqual(result, {});
+    if (condition === 'normal' || condition === 'alert') assert.deepEqual(result, {});
     else assert.equal(result.hookSpecificOutput?.permissionDecision, 'deny');
     assert.deepEqual(control, {});
     assert.equal(await readFile(file, 'utf8'), before);
@@ -176,7 +176,7 @@ for (const condition of ['halt', 'confirmation', 'alert', 'normal']) {
 
 test('a busy Stop preserves a pending confirmation and does not start a continuation loop', { timeout: 10000 }, async (t) => {
   const { directory, session } = await fixture(t);
-  await withState(directory, session, (state) => { state.enabled = true; state.confirmation = { id: 'batch', status: 'active', target: 3, results: [] }; });
+  await withState(directory, session, (state) => { state.enabled = true; state.confirmation = { id: 'batch', status: 'active', advisory: false, target: 3, results: [] }; });
   await writeFile(sessionPath(directory, session) + '.lock', JSON.stringify({ pid: process.pid, nonce: randomUUID(), at: 1 }));
   const event = { session_id: session, hook_event_name: 'Stop' };
   const first = await handleHook(event, directory);

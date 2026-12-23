@@ -1,6 +1,6 @@
 ---
 name: modeltrace-guard
-description: Start, configure, inspect or stop background Codex model fingerprint monitoring using disposable forks of a frozen task snapshot. Configure tool intervals, retries and languages; open the dashboard, report mismatches and stop original work when every configured retry mismatches. Installation alone does not enable monitoring.
+description: Start, configure, inspect or stop Codex model fingerprint monitoring using disposable forks of a frozen task snapshot. Configure intervals, retries and languages, open the dashboard, report advisory discrepancies and honor a recorded taskHalt. Installation alone does not enable monitoring.
 ---
 
 # ModelTrace Guard
@@ -45,11 +45,13 @@ On `agentAction: notify_user_now`, `stop_and_notify_user`, pending notifications
 
 Only AFTER sending that visible message, execute the returned `acknowledge --alert <ids>` command for the alerts actually described. Acknowledgement is the agent's report, not independent proof of delivery. Do not acknowledge silently.
 
-The initial mismatch starts one bounded retry batch; it is not one of the N retries. Acknowledgement queues the next background fork checkpoint. Pause original work while the worker completes all N, even if one matches. A mismatching retry must be reported and acknowledged; matching retries advance automatically. After acknowledging, use the returned `wait --confirmation <id>` command until the next notification or batch completion. Each wait returns within 30 seconds and only observes progress; it never generates probes. This foreground wait is only for an active anomaly, never normal monitoring. Never start nested batches or capture a new baseline mid-batch. Every retry uses the initial baseline, never a previous child or the now-extended parent task.
+The initial mismatch starts one bounded batch of N additional retries. Keep the initial frozen baseline for every retry. Never start nested batches or use an earlier child or the extended parent task as the baseline.
+
+The current bank lacks same-language, same-context calibration. For an advisory alert or batch, notify the user, acknowledge delivered alerts, and **continue the original task**. The background worker can advance on a later hook even before acknowledgement. Do not poll, pause original work, or run a foreground probe for advisory retries. For an active non-advisory batch, follow the returned control context and bounded `wait --confirmation <id>` command after acknowledging alerts. Each wait observes progress for at most 30 seconds.
 
 Async output reaches the model at Codex's next safe boundary (after the current request/tools). It does not start a new turn in an idle task; an undelivered alert stays queued for the next user turn. The synchronous `PreToolUse` hook also checks pending alerts and confirmation state before supported work tools. Never promise immediate interruption of an already-running action. If the batch completes without a halt, summarize the retries and continue only if the original work is still requested; if interrupted, report the gap and follow the latest user request.
 
-If all N valid retries disagree with the expected model (possibly different alternatives), `taskHalt` persists and supported subsequent work tools are denied by `PreToolUse`. **Stop original task work immediately**, summarize the initial result and all retry candidates, and wait for the user. Do not continue edits, commands, delegation or automatic work. Hosted tools, input to already-running terminals and opted-out tool paths are not a universal cancellation boundary; never claim the plugin killed Codex or cancelled every running action.
+A new halt requires calibrated, strong evidence pointing to the same alternative in the initial check and every retry under verified comparison conditions. A batch can have `allMismatch: true` and still be advisory. Only a recorded `taskHalt` requests a persistent stop. **If taskHalt is present, stop original work immediately**, summarize the initial result and all retry candidates, and wait for the user. Do not continue editing, running commands, delegating or doing automatic work. The hook denies supported work tools. Hosted tools and already-running actions may continue.
 
 Acknowledgement, configuration, model changes and `stop`/`start` do not clear a halt. Only after the user explicitly requests resumption, read the current halt ID and run `resume --halt <current-id>`. Never resume just to finish an earlier assignment.
 

@@ -47,11 +47,19 @@ function renderConfirmation(state) {
     note = `首次异常后的 ${halt.retryCount} 次复测全部与预期模型 ${halt.expected} 不一致。已要求智能体立刻停止原任务、告知用户并等待后续决定。确认提醒、修改设置或停止监测不会解除此停止指令。`;
   } else if (batch.status === 'active') {
     label = `复测 ${done} / ${batch.target}`;
-    const next = state.pendingNotifications ? '等待智能体告知用户并确认提醒' : state.pending ? '后台复测进行中' : '等待下一次后台复测';
+    const next = batch.advisory ? '仅提醒，后台复测不阻断原任务' : state.pendingNotifications ? '等待智能体告知用户并确认提醒' : state.pending ? '后台复测进行中' : '等待下一次后台复测';
     note = `首次异常已记录；已完成 ${done} / ${batch.target} 次复测，其中 ${mismatches} 次不一致。${next}。本组使用${languageNames[batch.language] || batch.language}，当前次数设置 ${state.frequency.retryCount} 仅影响下一组。`;
   } else if (batch.status === 'completed') {
-    label = '复测完成'; color = batch.allMismatch ? 'bad' : 'neutral';
-    note = batch.allMismatch ? `${batch.target} 次复测全部不一致；用户已要求恢复任务，历史记录保留。` : `${batch.target} 次复测中 ${mismatches} 次不一致，未满足全部不一致的停止条件。首次异常与复测记录均已保留。`;
+    label = '复测完成'; color = batch.allMismatch ? 'warning' : 'neutral';
+    const explanations = {
+      matching_retry: '有复测与预期相符', uncalibrated: '缺少同语言、同上下文校准',
+      weak_evidence: '存在弱证据', different_candidates: '首选候选不一致',
+      incomplete_provenance: '缺少可核验的比较信息',
+    };
+    const reason = explanations[batch.haltDecision?.reason];
+    const action = batch.haltDecision?.halt ? '曾触发锁定，现已恢复。'
+      : reason ? `${reason}，未自动锁定任务。` : '历史记录保留，当前任务未锁定。';
+    note = `${batch.target} 次复测中 ${mismatches} 次首选与预期不同。${action}`;
   } else {
     label = '复测中断';
     note = `已完成 ${done} / ${batch.target} 次。${reasons[batch.reason] || batch.reason || '复测未完成'}；未完成的复测不计为不一致，已有结果保留。`;

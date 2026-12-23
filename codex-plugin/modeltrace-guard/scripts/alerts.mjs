@@ -10,6 +10,7 @@ export function queueAlert(state, sample) {
   const level = ['difference_signal', 'repeated_difference'].includes(sample.outcome) ? sample.outcome : 'candidate_mismatch';
   const alert = {
     id: sample.challenge, at: sample.at, epoch: sample.epoch, level,
+    advisory: sample.languageAndContextCalibrated !== true || level === 'candidate_mismatch' || state.confirmation?.advisory === true,
     expected: sample.expected, prediction: sample.prediction, reportedModel: sample.reportedModel,
     language: sample.language, closedSetWeight: sample.closedSetWeight, expectedWeight: sample.expectedWeight,
     acknowledgedAt: null, deliveryCount: 0, lastDeliveredAt: null, lastDeliveryTurn: null,
@@ -20,11 +21,15 @@ export function queueAlert(state, sample) {
 }
 
 export const pendingAlerts = (state) => (state?.alerts || []).filter((alert) => !alert.acknowledgedAt);
+export const blockingAlerts = (state) => pendingAlerts(state).filter((alert) => !alert.advisory);
 
 export function userNotice(alert) {
   if (alert.level === 'confirmed_mismatch') return `ModelTrace Guard：首次异常后的 ${alert.retryCount} 次复测全部与预期模型 ${JSON.stringify(alert.expected)} 不一致。复测第一候选依次为 ${JSON.stringify(alert.predictions || [alert.prediction])}。已要求智能体立刻停止原任务并告知用户，等待用户决定后续操作。`;
   const strength = { candidate_mismatch: '候选排序不一致，但证据不足', difference_signal: '一次较强的指纹差异线索', repeated_difference: '近期重复的同语言指纹差异线索' }[alert.level];
-  return `ModelTrace Guard 提醒：${new Date(alert.at).toISOString()} 的抽样中，预期模型为 ${JSON.stringify(alert.expected)}，指纹第一候选为 ${JSON.stringify(alert.prediction)}（${strength}）。这是未独立校准的实验性结果，不能据此确认模型被替换、降智或厂商作弊；后续匹配也不会抹去本次记录。`;
+  const action = alert.advisory ? '本次仅提醒，不暂停原任务。' : '';
+  const summary = alert.haltDecision && alert.allMismatch
+    ? `${alert.retryCount} 次复测的第一候选均与预期不同，未满足自动锁定条件。` : '';
+  return `ModelTrace Guard 提醒：${new Date(alert.at).toISOString()} 的抽样中，预期模型为 ${JSON.stringify(alert.expected)}，指纹第一候选为 ${JSON.stringify(alert.prediction)}（${strength}）。${summary}${action}仅凭指纹不能确认模型被替换或推理强度发生变化。`;
 }
 
 export function acknowledgeAlerts(state, ids, now) {

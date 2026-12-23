@@ -64,11 +64,11 @@ test('unacknowledged alerts retry next turn and survive compaction and disabled 
   assert.equal(pendingAlerts(await readState(dir, session)).length, 1);
 });
 
-test('Stop gives at most one notification continuation, with a visible fallback if ignored', async (t) => {
+test('Stop surfaces advisory notifications without forcing a continuation', async (t) => {
   const dir = await fixture(t);
   await withState(dir, session, (s) => { s.enabled = false; });
   const first = await handleHook(event('Stop'), dir, 1001);
-  assert.equal(first.decision, 'block'); assert.ok(first.reason.includes('NOTIFY THE USER NOW'));
+  assert.equal(first.decision, undefined); assert.ok(first.systemMessage.includes('ModelTrace Guard 提醒'));
   const second = await handleHook(event('Stop', { stop_hook_active: true }), dir, 1002);
   assert.equal(second.decision, undefined); assert.ok(second.systemMessage.includes('ModelTrace Guard 提醒'));
   const third = await handleHook(event('Stop'), dir, 1003); assert.equal(third.decision, undefined);

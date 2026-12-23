@@ -86,7 +86,10 @@ test('initial probe and all three retries fork one immutable native base, never 
     base ||= result.sample.fork.snapshot.id;
     assert.equal(result.sample.fork.snapshot.id, base);
     if (index < 3) pending = (await f.command('acknowledge', '--alert', result.notification.id)).pending;
-    else assert.equal(result.taskHalt.retryCount, 3);
+    else {
+      assert.equal(result.taskHalt, null);
+      assert.equal(result.confirmation.haltDecision.reason, 'uncalibrated');
+    }
   }
   assert.equal(f.counts().createdBase, 1); assert.equal(f.counts().closed, 4);
   assert.equal(f.generatedHistories.length, 4);
@@ -582,7 +585,7 @@ test('a queued background result rechecks expiry after acquiring the state lock'
   assert.equal(state.probeRun, null); assert.equal(state.pending, null);
 });
 
-test('background mismatch notifies before retry, then three mismatching retries halt using one frozen base', async (t) => {
+test('uncalibrated alerts never block tools or background follow-ups, even before acknowledgement', async (t) => {
   const f = await fixture(t);
   await f.command('start', '--languages', 'en');
   const notification = await handleBackgroundHook(managementEvent(f, 'start'), f.directory, {}, f.dependencies);
@@ -592,27 +595,25 @@ test('background mismatch notifies before retry, then three mismatching retries 
   assert.equal(state.confirmation.target, 3); assert.equal(state.confirmation.results.length, 0); assert.equal(state.pending, null);
   const base = state.forkSnapshot.id;
   const work = backgroundEvent(f, { hook_event_name: 'PreToolUse', tool_name: 'exec_command', tool_input: { cmd: 'original-work' } });
-  assert.equal((await handleHook(work, f.directory)).hookSpecificOutput.permissionDecision, 'deny');
-  await handleBackgroundHook(backgroundEvent(f), f.directory, {}, f.dependencies);
-  assert.equal(f.generatedHistories.length, 1, 'no retry before visible-notification acknowledgement');
-  for (let i = 0; i < 3; i++) {
-    const alert = state.alerts.find((a) => !a.acknowledgedAt);
-    await f.command('acknowledge', '--alert', alert.id);
-    assert.equal((await handleHook(work, f.directory)).hookSpecificOutput.permissionDecision, 'deny', 'ack does not resume original work');
-    const output = await handleBackgroundHook(managementEvent(f, 'acknowledge'), f.directory, {}, f.dependencies);
-    assert.ok(output.systemMessage); assert.ok(!JSON.stringify(output).includes(integers));
-    state = await readState(f.directory, f.session);
-    assert.equal(state.confirmation.results.length, i + 1);
-    assert.equal(state.samples.at(-1).fork.snapshot.id, base);
-  }
-  assert.equal(state.taskHalt.retryCount, 3); assert.equal(state.pending, null);
-  assert.equal((await waitForConfirmation(f.directory, f.session, state.confirmation.id)).agentAction, 'stop_and_notify_user');
+  assert.deepEqual(await handleHook(work, f.directory), {});
+  assert.equal((await handleHook(backgroundEvent(f, { hook_event_name: 'Stop' }), f.directory)).decision, undefined);
+  const output = await handleBackgroundHook(backgroundEvent(f), f.directory, {}, f.dependencies);
+  assert.ok(output.systemMessage); assert.ok(!JSON.stringify(output).includes(integers));
+  state = await readState(f.directory, f.session);
+  assert.equal(state.confirmation.results.length, 3);
+  assert.equal(state.alerts.filter(a => !a.acknowledgedAt).length, 4);
+  assert.ok(state.samples.every(s => s.fork.snapshot.id === base));
+  assert.equal(state.taskHalt, null); assert.equal(state.pending, null); assert.equal(state.forkSnapshot, null);
+  assert.equal(state.confirmation.allMismatch, true);
+  assert.equal(state.confirmation.haltDecision.reason, 'uncalibrated');
+  assert.deepEqual(await handleHook(work, f.directory), {});
+  assert.equal((await waitForConfirmation(f.directory, f.session, state.confirmation.id)).agentAction, 'notify_user_now');
   assert.equal(f.counts().createdBase, 1); assert.equal(f.generatedHistories.length, 4);
   for (const history of f.generatedHistories) assert.deepEqual(history, f.initialHistory);
   assert.deepEqual(f.threads.get(f.session).history, f.initialHistory);
 });
 
-test('matching background retries advance automatically and release the work guard only after the full batch', async (t) => {
+test('matching advisory retries advance automatically without requesting a foreground wait', async (t) => {
   const f = await fixture(t), { bank, analyzeGlobalOutputs } = await loadArtifacts();
   const classify = (text) => analyzeGlobalOutputs([{ text, expected_count: 300 }], bank).prediction;
   let matching;
@@ -626,7 +627,8 @@ test('matching background retries advance automatically and release the work gua
   const before = await readState(f.directory, f.session);
   await f.command('acknowledge', '--alert', before.alerts[0].id);
   const waiting = await waitForConfirmation(f.directory, f.session, before.confirmation.id, { timeoutMs: 0 });
-  assert.equal(waiting.waiting, true); assert.equal(f.generatedHistories.length, 1, 'wait never runs inference');
+  assert.equal(waiting.waiting, false); assert.equal(waiting.agentAction, 'continue_task');
+  assert.equal(f.generatedHistories.length, 1, 'wait never runs inference');
   let generated = 0;
   const output = await handleBackgroundHook(managementEvent(f, 'acknowledge'), f.directory, {}, {
     ...f.dependencies, generate: async () => { generated++; return { text: matching }; },
@@ -714,12 +716,17 @@ test('a cancelled or expired background probe never starts an inference turn', a
   assert.equal(requests, 0);
 });
 
-test('bounded confirmation wait notices expiry without scoring a missing retry', async (t) => {
+for (const advisory of [false, true]) test(`confirmation wait detects expiry without scoring a missing retry (advisory=${advisory})`, async (t) => {
   const f = await fixture(t); await f.command('start');
   await handleBackgroundHook(managementEvent(f, 'start'), f.directory, {}, f.dependencies);
   const before = await readState(f.directory, f.session);
   await f.command('acknowledge', '--alert', before.alerts[0].id);
-  await withState(f.directory, f.session, (state) => { state.pending.expiresAt = Date.now() + 50; });
+  await withState(f.directory, f.session, (state) => {
+    // A blocking wait observes expiry while polling. An advisory wait returns
+    // immediately but still records a checkpoint that already expired.
+    state.confirmation.advisory = advisory;
+    state.pending.expiresAt = Date.now() + (advisory ? -1 : 50);
+  });
   const result = await waitForConfirmation(f.directory, f.session, before.confirmation.id, { timeoutMs: 2000, pollMs: 10 });
   assert.equal(result.waiting, false); assert.equal(result.agentAction, 'report_coverage_gap');
   assert.equal(result.confirmation.status, 'interrupted'); assert.equal(result.confirmation.results.length, 0);

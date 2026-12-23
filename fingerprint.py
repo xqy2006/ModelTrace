@@ -217,6 +217,7 @@ def analyze_outputs(
             "runner_up_probability": v6_res["runner_up_probability"],
             "rival_dominance_ratio": v6_res["rival_dominance_ratio"],
             "unknown_dominance_ratio": v6_res["unknown_dominance_ratio"],
+            "decision_checks": v6_res["decision_checks"],
             "operating_point": op_id,
             "thresholds": v6_res["thresholds"],
             "operating_points": vp.OPERATING_POINTS,

@@ -36,7 +36,8 @@ async function startMismatch(t, args = []) {
   assert.equal(initial.agentAction, 'notify_user_now');
   assert.equal(initial.sample.prediction, prediction);
   assert.equal(initial.confirmation.results.length, 0);
-  assert.equal(initial.challengeContext, null, 'initial alert must be acknowledged before retry issuance');
+  assert.equal(initial.challengeContext, null);
+  assert.equal(initial.confirmation.advisory, true);
   return { dir, initial, expected, prediction };
 }
 async function acknowledge(dir) {
@@ -51,14 +52,14 @@ async function submitPending(dir) {
   return command(dir, 'submit', '--challenge', s.pending.id, '--numbers', numbers);
 }
 
-test('default three extra retries follow immediate notification and end in a persistent halt', async (t) => {
+test('uncalibrated retries preserve alerts and never request a work pause or a persistent halt', async (t) => {
   const { dir, initial } = await startMismatch(t);
   assert.equal(initial.confirmation.target, 3);
   assert.match(initial.notificationContext, /NOTIFY THE USER NOW/);
-  assert.match(initial.controlContext, /3 background follow-up probes/);
+  assert.equal(initial.controlContext, null);
   const afterSubmitHook = await handleHook(event('PostToolUse', { tool_name: 'exec_command', tool_input: { cmd: 'node guard.mjs submit' } }), dir);
   assert.match(afterSubmitHook.hookSpecificOutput.additionalContext, /NOTIFY THE USER NOW/);
-  assert.equal((await readState(dir, session)).pending, null);
+  assert.equal((await readState(dir, session)).pending.retryIndex, 1);
   const challenges = new Set([initial.sample.challenge]);
   for (let retry = 1; retry <= 3; retry++) {
     const ack = await acknowledge(dir);
@@ -66,7 +67,7 @@ test('default three extra retries follow immediate notification and end in a per
     assert.equal(ack.pending.confirmationId, initial.sample.challenge);
     assert.match(ack.challengeContext, new RegExp(`retry ${retry}/3`));
     assert.match(ack.challengeContext, /background hook/);
-    assert.match(ack.controlContext, /wait --session/);
+    assert.equal(ack.controlContext, null);
     assert.equal(ack.pending.language, initial.sample.language);
     assert.equal(ack.pending.count, initial.sample.requestedCount);
     challenges.add(ack.pending.id);
@@ -75,20 +76,20 @@ test('default three extra retries follow immediate notification and end in a per
     assert.equal(replay.probesIssued, ack.probesIssued);
     const result = await submitPending(dir);
     assert.equal(result.confirmation.results.length, retry);
-    assert.equal(result.challengeContext, null);
-    assert.equal(result.taskHalt !== null, retry === 3);
+    assert.equal(result.taskHalt, null);
+    assert.equal(result.agentAction, 'notify_user_now');
     if (retry === 3) {
-      assert.equal(result.agentAction, 'stop_and_notify_user');
-      assert.equal(result.notification.level, 'confirmed_mismatch');
-      assert.match(result.userNotice, /3 次复测全部/);
-      assert.match(result.controlContext, /STOP THE ORIGINAL TASK NOW AND NOTIFY THE USER/);
-    } else assert.equal(result.agentAction, 'notify_user_now');
+      assert.equal(result.challengeContext, null);
+      assert.equal(result.confirmation.haltDecision.reason, 'uncalibrated');
+      assert.match(result.userNotice, /未满足自动锁定/);
+      assert.equal(result.controlContext, null);
+    } else assert.match(result.challengeContext, /Advisory retries/);
   }
   const state = await readState(dir, session);
   assert.equal(state.issued, 4); assert.equal(state.samples.length, 4); assert.equal(challenges.size, 4);
   assert.equal(state.workTools, 0, 'monitor work is not normal frequency work');
   assert.equal(state.events.filter((e) => e.type === 'confirmation_started').length, 1, 'no recursive retry batches');
-  assert.equal(state.events.filter((e) => e.type === 'task_halt_requested').length, 1);
+  assert.equal(state.events.filter((e) => e.type === 'task_halt_requested').length, 0);
   assert.equal(state.confirmation.allMismatch, true); assert.equal(state.pending, null);
 });
 
@@ -97,7 +98,7 @@ for (const retryCount of [1, 5]) test(`user-configured ${retryCount} additional 
   assert.equal(initial.confirmation.target, retryCount);
   for (let i = 0; i < retryCount; i++) { await acknowledge(dir); await submitPending(dir); }
   const state = await readState(dir, session);
-  assert.equal(state.taskHalt.retryCount, retryCount);
+  assert.equal(state.taskHalt, null); assert.equal(state.confirmation.results.length, retryCount);
   assert.equal(state.issued, retryCount + 1); assert.equal(state.samples.length, retryCount + 1);
 });
 
@@ -111,10 +112,10 @@ test('retry-count and language changes apply to the next batch; current comparis
     const ack = await acknowledge(dir); assert.equal(ack.pending.language, 'en');
     await submitPending(dir);
   }
-  const halted = await command(dir, 'status');
-  assert.equal(halted.taskHalt.retryCount, 3); assert.equal(halted.frequency.retryCount, 7);
+  const completed = await command(dir, 'status');
+  assert.equal(completed.confirmation.target, 3); assert.equal(completed.frequency.retryCount, 7);
+  assert.equal(completed.taskHalt, null);
   await acknowledge(dir);
-  await command(dir, 'resume', '--halt', halted.taskHalt.id);
   await withState(dir, session, (state) => { state.forceProbe = true; });
   await handleHook(event('UserPromptSubmit', { turn_id: 'turn-2' }), dir);
   const next = await submitPending(dir);
@@ -129,7 +130,7 @@ function comparisonFixture(target = 3) {
   updateConfirmation(state, initial, { count: 300 }, 1000);
   return { state, initial };
 }
-test('weak ranking mismatches count, different alternatives count, but any matching retry prevents halt', () => {
+test('weak and inconsistent rankings are recorded without locking, even if every retry differs', () => {
   for (const predictions of [['alt-a', 'expected', 'alt-b'], ['alt-a', 'alt-b', 'alt-c']]) {
     const { state, initial } = comparisonFixture();
     predictions.forEach((prediction, i) => {
@@ -139,7 +140,9 @@ test('weak ranking mismatches count, different alternatives count, but any match
       if (i < 2) assert.equal(state.confirmation.status, 'active');
     });
     assert.equal(state.confirmation.status, 'completed');
-    assert.equal(Boolean(state.taskHalt), !predictions.includes('expected'));
+    assert.equal(state.confirmation.allMismatch, !predictions.includes('expected'));
+    assert.equal(state.taskHalt, null);
+    assert.equal(state.confirmation.haltDecision.reason, predictions.includes('expected') ? 'matching_retry' : 'uncalibrated');
     assert.equal(state.events.filter((e) => e.type === 'confirmation_started').length, 1);
   }
 });
@@ -158,7 +161,7 @@ test('matching retry automatically returns the next retry without requiring a no
   const result = await submitPending(dir);
   assert.equal(result.sample.prediction, expected); assert.equal(result.notification, null);
   assert.equal(result.confirmation.results.length, 1); assert.equal(result.confirmation.results[0].mismatch, false);
-  assert.equal(result.agentAction, 'complete_retries'); assert.match(result.challengeContext, /retry 2\/3/);
+  assert.equal(result.agentAction, 'continue_task'); assert.match(result.challengeContext, /retry 2\/3/);
   assert.equal((await readState(dir, session)).pending.retryIndex, 2);
 });
 
@@ -228,19 +231,94 @@ test('a legacy budget-paused retry batch resumes without limits and still stops 
     assert.equal(ack.pending.retryIndex, i + 1); assert.equal(ack.frequency.maxPerTurn, undefined);
     const submitted = await submitPending(dir);
     assert.equal(submitted.confirmation.results.length, i + 1);
-    assert.equal(Boolean(submitted.taskHalt), i === 9);
+    assert.equal(submitted.taskHalt, null);
   }
   const completed = await readState(dir, session);
   assert.equal(completed.issued, 1010); assert.equal(completed.turnIssued, 1010);
-  assert.equal(completed.taskHalt.retryCount, 10); assert.equal(completed.pending, null);
+  assert.equal(completed.confirmation.results.length, 10); assert.equal(completed.pending, null);
   assert.equal(completed.events.filter((e) => e.type === 'confirmation_started').length, 1);
   assert.equal(completed.events.filter((e) => e.type === 'budget_paused').length, 0);
 });
 
+function syntheticBatch(sequence) {
+  const state = newState(session);
+  state.enabled = true; state.config = validateConfig({ retryCount: sequence.length - 1 });
+  const samples = sequence.map((code, i) => ({
+    challenge: 'check-' + i, at: 1000 + i, epoch: 1, reportedModel: 'expected', expected: 'expected',
+    language: 'en', languageAndContextCalibrated: code !== 'uncalibrated',
+    bankSha256: 'bank', scorerSha256: 'scorer', fork: { snapshot: { sha256: 'snapshot' } },
+    prediction: code === 'match' ? 'expected' : code === 'other' ? 'B' : 'A',
+    closedSetWeight: code === 'weak' ? .4 : .9, expectedWeight: code === 'match' ? .9 : .05,
+    outcome: code === 'weak' ? 'inconclusive' : code === 'match' ? 'compatible' : 'difference_signal',
+  }));
+  for (const [i, sample] of samples.entries()) {
+    const checkpoint = { id: sample.challenge, count: 300, ...(i ? { confirmationId: 'check-0', retryIndex: i } : {}) };
+    updateConfirmation(state, sample, checkpoint, sample.at);
+    if (i) updateConfirmation(state, sample, checkpoint, sample.at);
+  }
+  return state;
+}
+
+test('all 625 four-probe paths require one calibrated, strong, consistent alternative including the initial probe', () => {
+  const codes = ['match', 'weak', 'uncalibrated', 'strong', 'other'];
+  for (const a of codes) for (const b of codes) for (const c of codes) for (const d of codes) {
+    const path = [a,b,c,d];
+    const state = syntheticBatch(path);
+    const halt = path.every((s) => s === 'strong') || path.every((s) => s === 'other');
+    assert.equal(!!state.taskHalt, halt, path.join());
+    assert.equal(state.events.filter(e => e.type === 'task_halt_requested').length, Number(halt));
+  }
+});
+
+test('the batch records why a disagreement did or did not justify a halt', () => {
+  for (const [path, reason] of [
+    [['uncalibrated', 'strong'], 'uncalibrated'], [['strong', 'uncalibrated'], 'uncalibrated'],
+    [['weak', 'strong'], 'weak_evidence'], [['strong', 'weak'], 'weak_evidence'],
+    [['strong', 'other'], 'different_candidates'], [['strong', 'match'], 'matching_retry'],
+    [['strong', 'strong'], 'calibrated_consensus'],
+  ]) {
+    const batch = syntheticBatch(path).confirmation;
+    assert.equal(batch.haltDecision.reason, reason);
+    assert.equal(batch.allMismatch, !path.includes('match'));
+  }
+});
+
+test('legacy evidence, missing calibration and changed scorer cannot create a new lock', () => {
+  for (const drift of [false, true]) {
+    const { state, initial } = comparisonFixture(1);
+    delete state.confirmation.initial;
+    if (drift) state.confirmation.scorerSha256 = 'old';
+    updateConfirmation(state, { ...initial, challenge: 'retry', scorerSha256: 'new', languageAndContextCalibrated: true },
+      { confirmationId: initial.challenge }, 1010);
+    assert.equal(state.confirmation.status, drift ? 'interrupted' : 'completed');
+    assert.equal(state.taskHalt, null);
+  }
+});
+
+test('a pending legacy alert and active uncalibrated batch survive upgrades without blocking work', async (t) => {
+  const { dir } = await startMismatch(t);
+  await withState(dir, session, (state) => {
+    delete state.confirmation.initial;
+    delete state.confirmation.advisory;
+    delete state.alerts[0].advisory;
+  });
+  assert.deepEqual(await handleHook(event('PreToolUse', { tool_name: 'apply_patch' }), dir), {});
+  const state = await readState(dir, session);
+  assert.equal(state.confirmation.advisory, true);
+  assert.equal(state.alerts[0].advisory, true);
+  assert.equal(state.alerts[0].acknowledgedAt, null);
+  assert.equal(state.taskHalt, null);
+});
+
 test('halt survives acknowledgement, hooks, stop/start and configure until explicit current-ID resume', async (t) => {
-  const { dir } = await startMismatch(t, ['--retry-count', '1']);
-  await acknowledge(dir); const result = await submitPending(dir);
-  const halt = result.taskHalt;
+  const dir = await fixture(t);
+  const synthetic = syntheticBatch(['strong', 'strong']);
+  const halt = synthetic.taskHalt;
+  await withState(dir, session, (s) => {
+    Object.assign(s, synthetic, { issued: 2, turn: 'turn-1' });
+    s.alerts.push({ id: halt.alertId, at: halt.at, level: 'confirmed_mismatch', expected: halt.expected,
+      predictions: halt.predictions, retryCount: 1, deliveryCount: 0 });
+  });
   const firstStop = await handleHook(event('Stop'), dir);
   assert.equal(firstStop.decision, 'block'); assert.match(firstStop.reason, /STOP THE ORIGINAL TASK NOW/);
   const secondStop = await handleHook(event('Stop', { stop_hook_active: true }), dir);
